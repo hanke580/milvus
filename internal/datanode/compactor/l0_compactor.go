@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/samber/lo"
@@ -144,6 +145,17 @@ func (t *LevelZeroCompactionTask) Compact() (*datapb.CompactionPlanResult, error
 		return nil, err
 	}
 
+	collectionID := t.plan.GetSegmentBinlogs()[0].GetCollectionID()
+	collectionName := ""
+	if t.plan.GetSchema() != nil {
+		collectionName = t.plan.GetSchema().GetName()
+	}
+	readSegmentIDs := lo.Map(l0Segments, func(s *datapb.CompactionSegmentBinlogs, _ int) int64 { return s.GetSegmentID() })
+	log.Info("[HKLOG] L0 compaction read segment data",
+		zap.Int64("collectionID", collectionID),
+		zap.String("collectionName", collectionName),
+		zap.Int64s("readSegmentIDs", readSegmentIDs))
+
 	var memorySize int64
 	for _, s := range l0Segments {
 		for _, d := range s.GetDeltalogs() {
@@ -153,10 +165,52 @@ func (t *LevelZeroCompactionTask) Compact() (*datapb.CompactionPlanResult, error
 		}
 	}
 
+	// log target segments delta logs
+	log.Info("[HKLOG] Target segments delta logs", zap.Any("targetSegments", targetSegments))
+
+	for i, seg := range targetSegments {
+		if seg == nil {
+			continue
+		}
+		log.Info("[HKLOG] Target segment delta logs",
+			zap.Int("targetIndex", i),
+			zap.Int64("targetSegmentID", seg.GetSegmentID()),
+			zap.Any("deltaLogs", seg.GetDeltalogs()),
+		)
+	}
+
+	// delay writing new segments for 1 min
+	log.Info("[HKLOG] L0 compaction delay writing new segments: start",
+		zap.Int64("collectionID", collectionID),
+		zap.String("collectionName", collectionName))
+	time.Sleep(1 * time.Minute)
+	log.Info("[HKLOG] =================== L0 compaction delay writing new segments: end",
+		zap.Int64("collectionID", collectionID),
+		zap.String("collectionName", collectionName))
+
 	resultSegments, err := t.process(ctx, memorySize, targetSegments, l0Segments)
 	if err != nil {
 		return nil, err
 	}
+
+	// log new segment delta log (results of L0 compaction)
+	log.Info("[HKLOG] L0 compaction result segments delta logs", zap.Any("resultSegments", resultSegments))
+	for i, seg := range resultSegments {
+		if seg == nil {
+			continue
+		}
+		log.Info("[HKLOG] L0 compaction result segment delta logs",
+			zap.Int("resultIndex", i),
+			zap.Int64("resultSegmentID", seg.GetSegmentID()),
+			zap.Any("deltalogs", seg.GetDeltalogs()),
+		)
+	}
+
+	writeSegmentIDs := lo.Map(resultSegments, func(s *datapb.CompactionSegment, _ int) int64 { return s.GetSegmentID() })
+	log.Info("[HKLOG] L0 compaction wrote segments",
+		zap.Int64("collectionID", collectionID),
+		zap.String("collectionName", collectionName),
+		zap.Int64s("writeSegmentIDs", writeSegmentIDs))
 
 	result := &datapb.CompactionPlanResult{
 		PlanID:   t.plan.GetPlanID(),
@@ -249,6 +303,13 @@ func (t *LevelZeroCompactionTask) splitAndWrite(
 		if len(deletes.pks) == 0 {
 			continue
 		}
+		deletePKValues := make([]interface{}, len(deletes.pks))
+		for i, pk := range deletes.pks {
+			deletePKValues[i] = pk.GetValue()
+		}
+		log.Info("[HKLOG] L0 compaction result segment delete primary keys",
+			zap.Int64("segmentID", segmentID),
+			zap.Any("deletePKs", deletePKValues))
 
 		result, err := func() (*datapb.CompactionSegment, error) {
 			segment := allSeg[segmentID]

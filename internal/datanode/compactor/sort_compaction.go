@@ -255,6 +255,15 @@ func (t *sortCompactionTask) sortSegment(ctx context.Context) (*datapb.Compactio
 		log.Warn("error creating insert binlog reader", zap.Error(err))
 		return nil, err
 	}
+	collectionName := ""
+	if t.plan.GetSchema() != nil {
+		collectionName = t.plan.GetSchema().GetName()
+	}
+	log.Info("[HKLOG] sort compaction read segment data",
+		zap.Int64("collectionID", t.collectionID),
+		zap.String("collectionName", collectionName),
+		zap.Int64("readSegmentID", t.segmentID),
+		zap.Bool("useManifest", t.manifest != ""))
 	defer rr.Close()
 	rrs := []storage.RecordReader{rr}
 	numValidRows, err := storage.Sort(t.compactionParams.BinLogMaxSize, t.plan.GetSchema(), rrs, srw, predicate, t.sortByFieldIDs)
@@ -266,6 +275,37 @@ func (t *sortCompactionTask) sortSegment(ctx context.Context) (*datapb.Compactio
 		return nil, err
 	}
 
+	// Print out delta logs of the input (read) segments for debugging
+	log.Info("[HKLOG] Sort compaction input segment delta logs")
+	if t.plan != nil {
+		for i, seg := range t.plan.GetSegmentBinlogs() {
+			if seg == nil {
+				continue
+			}
+			log.Info("[HKLOG] Sort compaction input segment delta logs",
+				zap.Int("inputIndex", i),
+				zap.Int64("inputSegmentID", seg.GetSegmentID()),
+				zap.Any("deltalogs", seg.GetDeltalogs()),
+			)
+		}
+	}
+
+	// delay writing new segments for 1 mins
+	log.Info("[HKLOG] sort compaction delay writing new segments: start",
+		zap.Int64("collectionID", t.collectionID),
+		zap.String("collectionName", collectionName))
+	time.Sleep(1 * time.Minute)
+	log.Info("[HKLOG] =================== sort compaction delay writing new segments: end",
+		zap.Int64("collectionID", t.collectionID),
+		zap.String("collectionName", collectionName))
+
+	log.Info("[HKLOG] sort compaction new segment",
+		zap.Int64("collectionID", t.collectionID),
+		zap.String("collectionName", collectionName),
+		zap.Int64("readSegmentID", t.segmentID),
+		zap.Int64("newSegmentID", targetSegmentID))
+
+	// Log new segment insert logs (srw writes insert binlogs only; new segment has no deltalogs)
 	binlogs, stats, bm25stats, manifest, expirQuantiles := srw.GetLogs()
 	insertLogs := storage.SortFieldBinlogs(binlogs)
 	if err := binlog.CompressFieldBinlogs(insertLogs); err != nil {
@@ -317,6 +357,9 @@ func (t *sortCompactionTask) sortSegment(ctx context.Context) (*datapb.Compactio
 			ExpirQuantiles:      expirQuantiles,
 		},
 	}
+	log.Info("[HKLOG] Sort compaction new segment deltalogs",
+		zap.Int64("newSegmentID", targetSegmentID),
+		zap.Any("deltalogs", res[0].GetDeltalogs()))
 	planResult := &datapb.CompactionPlanResult{
 		State:    datapb.CompactionTaskState_completed,
 		PlanID:   t.GetPlanID(),

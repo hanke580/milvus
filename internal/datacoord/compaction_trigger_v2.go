@@ -347,24 +347,51 @@ func (m *CompactionTriggerManager) loop(ctx context.Context) {
 			}
 		case segID := <-getStatsTaskChSingleton():
 			log.Info("receive new segment to trigger sort compaction", zap.Int64("segmentID", segID))
-			view := m.singlePolicy.triggerSegmentSortCompaction(ctx, segID)
-			if view == nil {
-				log.Warn("segment no need to do sort compaction", zap.Int64("segmentID", segID))
-				continue
-			}
-			segment := m.meta.GetSegment(ctx, segID)
-			if segment == nil {
-				log.Warn("segment not found", zap.Int64("segmentID", segID))
-				continue
-			}
-			collection := m.meta.GetCollection(segment.GetCollectionID())
-			if !IsPartitionKeySortCompactionEnabled(collection.Properties) {
-				m.notify(ctx, TriggerTypeSort, []CompactionView{view})
-			} else {
-				m.notify(ctx, TriggerTypePartitionKeySort, []CompactionView{view})
-			}
+			// Run sort compaction trigger in a goroutine with delay so the main loop is not blocked
+			// and other compaction types (L0, clustering, single) can still be triggered.
+			go m.triggerSortCompactionWithDelay(ctx, segID)
 		}
 	}
+}
+
+// sortCompactionDelay is the delay before triggering sort compaction for a segment received via stats task channel.
+const sortCompactionDelay = 1 * time.Minute
+
+// triggerSortCompactionWithDelay runs after sortCompactionDelay then triggers sort compaction for segID.
+// It runs in a goroutine so the main loop is not blocked and other compaction types can still be triggered.
+func (m *CompactionTriggerManager) triggerSortCompactionWithDelay(ctx context.Context, segID int64) {
+	log.Ctx(ctx).Info("[HKLOG] triggerSortCompactionWithDelay: start", zap.Int64("segmentID", segID))
+	time.Sleep(sortCompactionDelay)
+	if ctx.Err() != nil {
+		log.Ctx(ctx).Debug("skip delayed sort compaction, context done", zap.Int64("segmentID", segID))
+		return
+	}
+	log := log.Ctx(ctx).With(zap.Int64("segmentID", segID))
+	view := m.singlePolicy.triggerSegmentSortCompaction(ctx, segID)
+	if view == nil {
+		log.Warn("segment no need to do sort compaction")
+		return
+	}
+	segment := m.meta.GetSegment(ctx, segID)
+	if segment == nil {
+		log.Warn("segment not found")
+		return
+	}
+	log.Info("sort compaction read segment data",
+		zap.Int64("collectionID", segment.GetCollectionID()),
+		zap.Int64("partitionID", segment.GetPartitionID()),
+		zap.Int64("numRows", segment.GetNumOfRows()))
+	collection := m.meta.GetCollection(segment.GetCollectionID())
+	if collection == nil {
+		log.Warn("collection not found")
+		return
+	}
+	if !IsPartitionKeySortCompactionEnabled(collection.Properties) {
+		m.notify(ctx, TriggerTypeSort, []CompactionView{view})
+	} else {
+		m.notify(ctx, TriggerTypePartitionKeySort, []CompactionView{view})
+	}
+	log.Info("[HKLOG] triggerSortCompactionWithDelay: end")
 }
 
 func (m *CompactionTriggerManager) ManualTrigger(ctx context.Context, collectionID int64, isClustering bool, isL0 bool, targetSize int64) (UniqueID, error) {

@@ -261,7 +261,8 @@ func (c *compactionInspector) schedule() []CompactionTask {
 			}
 			l0ChannelExcludes.Insert(t.GetTaskProto().GetChannel())
 			selected = append(selected, t)
-		case datapb.CompactionType_MixCompaction, datapb.CompactionType_SortCompaction:
+		// case datapb.CompactionType_MixCompaction, datapb.CompactionType_SortCompaction:
+		case datapb.CompactionType_MixCompaction:
 			if l0ChannelExcludes.Contain(t.GetTaskProto().GetChannel()) {
 				excluded = append(excluded, t)
 				continue
@@ -279,6 +280,36 @@ func (c *compactionInspector) schedule() []CompactionTask {
 			clusterChannelExcludes.Insert(t.GetTaskProto().GetChannel())
 			clusterLabelExcludes.Insert(t.GetLabel())
 			selected = append(selected, t)
+		default:
+			// Log current task and excluded tasks
+			log.Info("[HKLOG] compaction task excluded by default",
+				zap.Int64("planID", t.GetTaskProto().GetPlanID()),
+				zap.String("type", t.GetTaskProto().GetType().String()),
+				zap.String("channel", t.GetTaskProto().GetChannel()),
+				zap.String("label", t.GetLabel()),
+				zap.Int64s("inputSegments", t.GetTaskProto().GetInputSegments()),
+			)
+			log.Info("[HKLOG] l0ChannelExcludes detail",
+				zap.Int("count", l0ChannelExcludes.Len()),
+				zap.Strings("channels", l0ChannelExcludes.Collect()),
+			)
+			if l0ChannelExcludes.Contain(t.GetTaskProto().GetChannel()) {
+				log.Info("[HKLOG] compaction task excluded by l0ChannelExcludes",
+					zap.Int64("planID", t.GetTaskProto().GetPlanID()),
+					zap.String("type", t.GetTaskProto().GetType().String()),
+					zap.String("channel", t.GetTaskProto().GetChannel()),
+					zap.String("label", t.GetLabel()),
+					zap.Int64s("inputSegments", t.GetTaskProto().GetInputSegments()),
+				)
+			} else {
+				log.Info("[HKLOG] compaction task not excluded by l0ChannelExcludes",
+					zap.Int64("planID", t.GetTaskProto().GetPlanID()),
+					zap.String("type", t.GetTaskProto().GetType().String()),
+					zap.String("channel", t.GetTaskProto().GetChannel()),
+					zap.String("label", t.GetLabel()),
+					zap.Int64s("inputSegments", t.GetTaskProto().GetInputSegments()),
+				)
+			}
 		}
 
 		c.executingGuard.Lock()

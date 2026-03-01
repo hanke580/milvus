@@ -2454,6 +2454,10 @@ func (m *meta) completeSortCompactionMutation(
 	cloned.Compacted = true
 
 	updateSegStateAndPrepareMetrics(cloned, commonpb.SegmentState_Dropped, metricMutation)
+	log.Info("[HKLOG] segment marked dropped (deprecated) after sort compaction",
+		zap.Int64("droppedSegmentID", oldSegment.GetID()),
+		zap.Int64("newSegmentID", segment.GetID()),
+		zap.Int64("planID", t.GetPlanID()))
 
 	log = log.With(zap.Int64s("compactFrom", []int64{oldSegment.GetID()}), zap.Int64("compactTo", segment.GetID()))
 

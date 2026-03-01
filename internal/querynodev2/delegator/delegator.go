@@ -353,6 +353,16 @@ func (sd *shardDelegator) search(ctx context.Context, req *querypb.SearchRequest
 		zap.Int("sealedNum", sealedNum),
 		zap.Int("growingNum", len(growing)),
 	)
+	searchSealedIDs := lo.FlatMap(sealed, func(item SnapshotItem, _ int) []int64 {
+		return lo.Map(item.Segments, func(segment SegmentEntry, _ int) int64 { return segment.SegmentID })
+	})
+	searchGrowingIDs := lo.Map(growing, func(item SegmentEntry, _ int) int64 { return item.SegmentID })
+	log.Info("[HKLOG] search selected segments",
+		zap.Int64("collectionID", req.GetReq().GetCollectionID()),
+		zap.Int64s("partitionIDs", req.GetReq().GetPartitionIDs()),
+		zap.Int64s("sealedSegmentIDs", searchSealedIDs),
+		zap.Int64s("growingSegmentIDs", searchGrowingIDs),
+	)
 
 	req, err := optimizers.OptimizeSearchParams(ctx, req, sd.queryHook, sealedNum)
 	if err != nil {
@@ -659,6 +669,16 @@ func (sd *shardDelegator) Query(ctx context.Context, req *querypb.QueryRequest) 
 		zap.Uint64("mvcc", req.GetReq().GetMvccTimestamp()),
 		zap.Int("sealedNum", sealedNum),
 		zap.Int("growingNum", len(growing)),
+	)
+	sealedIDs := lo.FlatMap(sealed, func(item SnapshotItem, _ int) []int64 {
+		return lo.Map(item.Segments, func(segment SegmentEntry, _ int) int64 { return segment.SegmentID })
+	})
+	growingIDs := lo.Map(growing, func(item SegmentEntry, _ int) int64 { return item.SegmentID })
+	log.Info("[HKLOG] query selected segments (list vectors)",
+		zap.Int64("collectionID", req.GetReq().GetCollectionID()),
+		zap.Int64s("partitionIDs", req.GetReq().GetPartitionIDs()),
+		zap.Int64s("sealedSegmentIDs", sealedIDs),
+		zap.Int64s("growingSegmentIDs", growingIDs),
 	)
 	tasks, err := organizeSubTask(ctx, req, sealed, growing, sd, true, sd.modifyQueryRequest)
 	if err != nil {
